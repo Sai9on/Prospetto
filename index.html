@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#f5f5f7">
+<title>Scenari</title>
+<style>
+:root{--bg:#f5f5f7;--card:#fff;--text:#19191d;--muted:#85858d;--line:#e9e9ed;--red:#df484e;--green:#159b68;--blue:#3978df}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+button,input,textarea,select{font:inherit}button{border:0;cursor:pointer}
+.app{max-width:700px;margin:auto;padding:20px 16px 70px}
+header{display:flex;justify-content:space-between;align-items:center;margin-bottom:20px}
+.brand{font-size:12px;font-weight:800;letter-spacing:2px;color:var(--muted)}
+.card{background:var(--card);border-radius:21px;padding:17px;margin-bottom:11px;box-shadow:0 4px 20px #00000008}
+.balance{padding:24px;cursor:pointer}
+.eyebrow{font-size:11px;letter-spacing:1.4px;color:var(--muted);font-weight:800}
+.amount{font-size:clamp(38px,10vw,55px);font-weight:750;letter-spacing:-2px;margin:9px 0}
+.muted{color:var(--muted);font-size:12px}
+.section{margin-top:27px}
+.heading{display:flex;justify-content:space-between;align-items:center;margin:0 2px 12px}
+h2{font-size:18px;margin:0;letter-spacing:-.4px}
+button.primary{background:#19191d;color:white;padding:11px 15px;border-radius:12px;font-size:13px;font-weight:700}
+button.soft{background:#f0f0f3;color:#444;padding:9px 12px;border-radius:11px;font-size:12px;font-weight:700}
+button.green{background:#e5f6ed;color:#168454}
+button.red{background:#ffeded;color:#c83c42}
+.row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.money{font-weight:750;font-variant-numeric:tabular-nums}
+.tag{font-size:11px;padding:5px 9px;border-radius:20px;background:#f0f0f3;color:#777}
+.tag.green{background:#e5f6ed;color:#168454}
+.tag.orange{background:#fff3df;color:#a86a0c}
+.actions{display:flex;gap:7px;flex-wrap:wrap;margin-top:13px}
+.empty{text-align:center;padding:22px;color:#999;font-size:13px}
+.funddot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:8px}
+.modalbg{display:none;position:fixed;inset:0;background:#0006;z-index:5;align-items:flex-end;justify-content:center;padding:10px}
+.modalbg.show{display:flex}
+.modal{background:#f7f7f9;width:min(100%,650px);max-height:92vh;overflow:auto;border-radius:24px;padding:19px}
+.modalhead{display:flex;justify-content:space-between;align-items:center;margin-bottom:17px}
+.modalhead h2{font-size:20px}
+.close{border-radius:50%;width:32px;height:32px;background:#e9e9ed;font-size:19px}
+.field{margin:13px 0}
+label{display:block;font-size:12px;font-weight:750;color:#777;margin:0 0 7px 2px}
+input,textarea,select{width:100%;border:1px solid #e5e5e9;border-radius:12px;padding:12px;background:white;outline:none}
+textarea{min-height:65px}
+.check{display:flex;align-items:center;gap:9px;padding:12px;background:white;border-radius:12px;font-size:13px}
+.check input{width:18px;height:18px}
+.wide{width:100%;padding:14px;border-radius:13px;background:#19191d;color:white;font-weight:750;margin-top:10px}
+.line{padding:12px 0;border-bottom:1px solid var(--line)}
+.line:last-child{border:0}
+.note{font-size:12px;color:#888;line-height:1.45;background:#f0f0f3;padding:11px;border-radius:12px;margin-top:12px}
+@media(min-width:600px){.modalbg{align-items:center}}
+</style>
+</head>
+<body>
+<div class="app">
+<header>
+ <div class="brand">SCENARI</div>
+ <button class="soft" onclick="openHistory()">Storico ↗</button>
+</header>
+
+<div class="card balance" onclick="openGoals()">
+ <div class="eyebrow">SALDO PRINCIPALE</div>
+ <div class="amount" id="balance">0,00 €</div>
+ <div class="row muted"><span id="balanceStatus">Tocca per gestire gli obiettivi</span><span>OBIETTIVI ↗</span></div>
+</div>
+
+<section class="section">
+ <div class="heading"><div><h2>Fondi permanenti</h2><div class="muted">Destinazioni che hai scelto di mantenere</div></div><button class="soft" onclick="openFunds()">Gestisci</button></div>
+ <div id="funds"></div>
+</section>
+
+<section class="section">
+ <div class="heading"><div><h2>Bet e operazioni</h2><div class="muted">Il saldo cambia solo con la convalida</div></div><button class="primary" onclick="newBet()">＋ Nuova</button></div>
+ <div id="bets"></div>
+</section>
+</div>
+
+<div class="modalbg" id="back" onclick="if(event.target===this)close()">
+ <div class="modal">
+  <div class="modalhead"><h2 id="modalTitle"></h2><button class="close" onclick="close()">×</button></div>
+  <div id="modalBody"></div>
+ </div>
+</div>
+
+<script>
+const KEY="scenari_v2";
+const palette=["#3978df","#159b68","#8558d8","#d58a21","#df648e","#5b9c9b"];
+let data;
+try{data=JSON.parse(localStorage.getItem(KEY))}catch(e){}
+if(!data)data={balance:null,goals:[],funds:[],bets:[],history:[]};
+let allocations=[],editing=null;
+
+const $=id=>document.getElementById(id);
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+const euro=n=>Math.abs(Number(n)||0).toLocaleString("it-IT",{minimumFractionDigits:2,maximumFractionDigits:2})+" €";
+const signed=n=>(n>0?"+":n<0?"−":"")+euro(n);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function save(){localStorage.setItem(KEY,JSON.stringify(data));render()}
+function modal(title,html){$("modalTitle").textContent=title;$("modalBody").innerHTML=html;$("back").classList.add("show")}
+function close(){$("back").classList.remove("show")}
+
+function render(){
+ let b=$("balance");
+ b.textContent=(data.balance>0?"+ ":data.balance<0?"− ":"")+euro(data.balance||0);
+ b.style.color=data.balance<0?"var(--red)":data.balance>0?"var(--green)":"#19191d";
+ $("balanceStatus").textContent=data.balance===null?"Imposta il saldo iniziale":"Tocca per gestire gli obiettivi";
+ renderFunds();renderBets();
+ if(data.balance===null)setTimeout(editBalance,100);
+}
+function editBalance(){
+ modal("Saldo principale",`<div class="field"><label>Saldo iniziale o attuale (€)</label><input id="balanceInput" type="number" step=".01" value="${data.balance??0}"></div><button class="wide" onclick="saveBalance()">Salva saldo</button>`);
+}
+function saveBalance(){let v=Number($("balanceInput").value);if(!Number.isFinite(v))return alert("Inserisci una cifra valida.");data.balance=v;save();close();checkGoals()}
+
+function renderFunds(){
+ $("funds").innerHTML=data.funds.length?data.funds.map(f=>`
+ <div class="card"><div class="row"><div><span class="funddot" style="background:${f.color}"></span><b>${esc(f.name)}</b></div><b class="money">${signed(f.balance)}</b></div></div>`).join(""):`<div class="card empty">Non hai ancora creato fondi permanenti.</div>`;
+}
+function openFunds(){
+ let rows=data.funds.map(f=>`<div class="line"><div class="row"><b>${esc(f.name)}</b><b>${signed(f.balance)}</b></div>
+ <div class="actions"><button class="soft" onclick="adjustFund('${f.id}')">Rettifica</button><button class="soft" onclick="renameFund('${f.id}')">Rinomina</button></div></div>`).join("");
+ modal("Fondi permanenti",`${rows||'<div class="empty">Nessun fondo permanente.</div>'}
+ <div class="note">I fondi permanenti vengono creati quando assegni una destinazione a un obiettivo e attivi la relativa spunta.</div>`);
+}
+function adjustFund(id){
+ let f=data.funds.find(x=>x.id===id);
+ modal("Rettifica fondo",`<div class="field"><label>${esc(f.name)} · saldo ${euro(f.balance)}</label><input id="adjust" type="number" step=".01" placeholder="Importo positivo o negativo"></div><button class="wide" onclick="applyAdjust('${id}')">Applica</button>`);
+}
+function applyAdjust(id){let f=data.funds.find(x=>x.id===id),v=Number($("adjust").value);if(!Number.isFinite(v))return;f.balance+=v;save();openFunds()}
+function renameFund(id){let f=data.funds.find(x=>x.id===id),n=prompt("Nuovo nome",f.name);if(n&&n.trim()){f.name=n.trim();save();openFunds()}}
+
+function openGoals(){
+ let rows=data.goals.map(g=>`<div class="line"><div class="row"><b>${esc(g.name)}</b><span class="tag ${g.reached?'green':''}">${g.reached?'Raggiunto':'Obiettivo'}</span></div>
+ <div class="muted">${g.direction==="down"?"Saldo a ":"Saldo a +"}${euro(g.target)}</div>
+ ${g.destination?`<div class="muted">Destinazione: ${esc(g.destination)} ${g.permanent?"· Fondo permanente":""}</div>`:""}
+ ${g.penalty?`<div class="muted">Penalità: ${esc(g.penalty)}</div>`:""}
+ <div class="actions"><button class="soft" onclick="editGoal('${g.id}')">Modifica</button><button class="soft red" onclick="deleteGoal('${g.id}')">Elimina</button></div></div>`).join("");
+ modal("Obiettivi del saldo",`${rows||'<div class="empty">Nessun obiettivo impostato.</div>'}<button class="wide" onclick="goalForm()">＋ Nuovo obiettivo</button>`);
+}
+function goalForm(id){
+ let g=data.goals.find(x=>x.id===id)||{name:"",direction:"down",target:"",destination:"",fundAmount:"",permanent:false,penalty:""};
+ modal(id?"Modifica obiettivo":"Nuovo obiettivo",`
+ <div class="field"><label>Nome obiettivo</label><input id="gName" value="${esc(g.name)}" placeholder="Es. Raggiungere 1.000 € di risparmi"></div>
+ <div class="field"><label>Quando si attiva</label><select id="gDirection"><option value="down" ${g.direction==="down"?"selected":""}>Quando il saldo scende sotto una soglia</option><option value="up" ${g.direction==="up"?"selected":""}>Quando il saldo sale sopra una soglia</option></select></div>
+ <div class="field"><label>Soglia (€)</label><input id="gTarget" type="number" step=".01" value="${g.target}"></div>
+ <div class="field"><label>Destinazione economica (facoltativa)</label><input id="gDestination" value="${esc(g.destination)}" placeholder="Es. Risparmi, Intesa, Regali Natale"></div>
+ <div class="field"><label>Importo da assegnare alla destinazione (€)</label><input id="gAmount" type="number" step=".01" value="${g.fundAmount||""}"></div>
+ <label class="check"><input id="gPermanent" type="checkbox" ${g.permanent?"checked":""}> Rendi questa destinazione un fondo permanente</label>
+ <div class="field"><label>Penalità se perdi l'obiettivo (facoltativa)</label><textarea id="gPenalty">${esc(g.penalty)}</textarea></div>
+ <div class="note">Se attivi la spunta, un fondo con lo stesso nome verrà riutilizzato e riceverà l'importo aggiuntivo. Senza spunta, la destinazione resterà legata solo a questo obiettivo.</div>
+ <button class="wide" onclick="saveGoal('${id||""}')">Salva obiettivo</button>`);
+}
+function editGoal(id){goalForm(id)}
+function saveGoal(id){
+ let name=$("gName").value.trim(),target=Math.abs(Number($("gTarget").value)),destination=$("gDestination").value.trim(),amount=Number($("gAmount").value)||0,permanent=$("gPermanent").checked;
+ if(!name||!target)return alert("Inserisci nome e soglia validi.");
+ let old=data.goals.find(x=>x.id===id);
+ let g={id:id||uid(),name,direction:$("gDirection").value,target,destination,fundAmount:amount,permanent,penalty:$("gPenalty").value.trim(),reached:old?.reached||false};
+ if(permanent&&destination){
+  let fund=data.funds.find(f=>f.name.trim().toLowerCase()===destination.toLowerCase());
+  if(!fund){fund={id:uid(),name:destination,balance:0,color:palette[data.funds.length%palette.length]};data.funds.push(fund)}
+  if(old?.permanent&&old.destination?.toLowerCase()===destination.toLowerCase())fund.balance-=Number(old.fundAmount)||0;
+  fund.balance+=amount;
+ }
+ if(old)Object.assign(old,g);else data.goals.push(g);
+ save();openGoals();checkGoals();
+}
+function deleteGoal(id){if(!confirm("Eliminare questo obiettivo?"))return;data.goals=data.goals.filter(g=>g.id!==id);save();openGoals()}
+function checkGoals(){
+ let changed=false;
+ data.goals.forEach(g=>{let reached=g.direction==="down"?data.balance<=-g.target:data.balance>=g.target;if(reached!==g.reached){g.reached=reached;changed=true}});
+ if(changed)save();
+}
+
+function newBet(){editing=null;allocations=[];betForm()}
+function betForm(){
+ modal(editing?"Modifica Bet":"Nuova Bet",`
+ <div class="field"><label>Descrizione</label><input id="bName" value="${esc(editing?.name||"")}" placeholder="Descrivi l'operazione"></div>
+ <div class="field"><label>Tipo di operazione</label><select id="bKind"><option value="money">Economica</option><option value="task">Non economica</option></select></div>
+ <div id="economicFields"><div class="field"><label>Importo sul saldo (€)</label><input id="bAmount" type="number" step=".01" value="${editing?.amount??""}"></div>
+ <div class="field"><label>Destinazioni</label><div id="allocList"></div><button class="soft" onclick="addAllocation()">＋ Aggiungi destinazione</button></div></div>
+ <div class="field"><label>Attività / note</label><textarea id="bTasks">${esc(editing?.tasks||"")}</textarea></div>
+ <button class="wide" onclick="saveBet()">Salva operazione</button>`);
+ $("bKind").value=editing?.kind||"money";
+ $("bKind").onchange=()=> $("economicFields").style.display=$("bKind").value==="money"?"block":"none";
+ allocations=editing?.allocations?JSON.parse(JSON.stringify(editing.allocations)):[];
+ drawAllocations();
+}
+function addAllocation(){allocations.push({name:"",amount:0,permanent:false});drawAllocations()}
+function drawAllocations(){
+ $("allocList").innerHTML=allocations.map((a,i)=>`<div class="card">
+ <div class="field"><label>Nome destinazione</label><input value="${esc(a.name)}" oninput="allocations[${i}].name=this.value"></div>
+ <div class="field"><label>Importo (€)</label><input type="number" step=".01" value="${a.amount}" oninput="allocations[${i}].amount=Number(this.value)"></div>
+ <label class="check"><input type="checkbox" ${a.permanent?"checked":""} onchange="allocations[${i}].permanent=this.checked"> Aggiorna un fondo permanente</label>
+ </div>`).join("");
+}
+function saveBet(){
+ let name=$("bName").value.trim(),kind=$("bKind").value,amount=kind==="money"?Number($("bAmount").value)||0:0;
+ if(!name)return alert("Inserisci una descrizione.");
+ let b={id:editing?.id||uid(),name,kind,amount,allocations:kind==="money"?allocations.filter(a=>a.name.trim()):[],tasks:$("bTasks").value.trim(),status:"pending"};
+ if(editing){let i=data.bets.findIndex(x=>x.id===editing.id);data.bets[i]=b}else data.bets.unshift(b);
+ save();close();
+}
+function renderBets(){
+ $("bets").innerHTML=data.bets.length?data.bets.map(b=>`<div class="card">
+ <div class="row"><b>${esc(b.name)}</b><span class="tag ${b.status==="done"?"green":""}">${b.status==="done"?"Convalidata":b.status==="cancelled"?"Annullata":"In attesa"}</span></div>
+ <div class="row" style="margin-top:9px"><b class="money" style="font-size:21px;color:${b.amount<0?"var(--red)":b.amount>0?"var(--green)":"inherit"}">${signed(b.amount)}</b><span class="muted">${b.kind==="task"?"Non economica":"Economica"}</span></div>
+ ${b.allocations?.map(a=>`<div class="row muted" style="margin-top:7px"><span>${esc(a.name)} ${a.permanent?"· Permanente":""}</span><b>${euro(a.amount)}</b></div>`).join("")||""}
+ ${b.tasks?`<div class="muted" style="margin-top:8px">${esc(b.tasks)}</div>`:""}
+ <div class="actions">${b.status==="pending"?`<button class="soft green" onclick="validate('${b.id}')">✓ Convalida</button><button class="soft" onclick="editBet('${b.id}')">Modifica</button><button class="soft red" onclick="cancelBet('${b.id}')">Annulla</button>`:b.status==="done"?`<button class="soft red" onclick="reverse('${b.id}')">Storna conferma</button>`:`<button class="soft" onclick="restore('${b.id}')">Ripristina</button>`}</div>
+ </div>`).join(""):`<div class="card empty">Nessuna operazione. Premi Nuova per iniziare.</div>`;
+}
+function editBet(id){editing=data.bets.find(b=>b.id===id);betForm()}
+function applyAllocations(b,sign){
+ (b.allocations||[]).filter(a=>a.permanent).forEach(a=>{
+  let f=data.funds.find(f=>f.name.trim().toLowerCase()===a.name.trim().toLowerCase());
+  if(!f){f={id:uid(),name:a.name,balance:0,color:palette[data.funds.length%palette.length]};data.funds.push(f)}
+  f.balance+=(Number(a.amount)||0)*sign;
+ });
+}
+function validate(id){
+ let b=data.bets.find(x=>x.id===id);if(!b||b.status!=="pending")return;
+ if(!confirm("Convalidare questa operazione?"))return;
+ data.balance+=b.amount||0;applyAllocations(b,1);b.status="done";
+ data.history.unshift({name:b.name,type:"Convalida",date:Date.now(),amount:b.amount});
+ save();checkGoals();
+}
+function reverse(id){
+ let b=data.bets.find(x=>x.id===id);if(!b||b.status!=="done")return;
+ if(!confirm("Stornare la conferma? Saldo e fondi torneranno indietro."))return;
+ data.balance-=b.amount||0;applyAllocations(b,-1);b.status="pending";
+ data.history.unshift({name:b.name,type:"Storno",date:Date.now(),amount:-(b.amount||0)});
+ save();checkGoals();
+}
+function cancelBet(id){let b=data.bets.find(x=>x.id===id);b.status="cancelled";save()}
+function restore(id){let b=data.bets.find(x=>x.id===id);b.status="pending";save()}
+function openHistory(){
+ modal("Storico",data.history.map(h=>`<div class="line"><div class="row"><b>${esc(h.name)}</b><b>${signed(h.amount)}</b></div><div class="muted">${h.type} · ${new Date(h.date).toLocaleString("it-IT")}</div></div>`).join("")||'<div class="empty">Nessuna operazione nello storico.</div>');
+}
+render();
+</script>
+</body>
+</html>
