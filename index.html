@@ -45,6 +45,7 @@ hr{border:0;border-top:1px solid var(--line);margin:16px 0}
 .allocation select{flex:2;min-width:0;margin:0}
 .allocation input{flex:1;min-width:0;margin:0}
 footer{text-align:center;color:var(--muted);font-size:11px;padding:20px}
+#syncStatus{margin-bottom:7px}
 </style>
 </head>
 <body>
@@ -74,7 +75,10 @@ footer{text-align:center;color:var(--muted);font-size:11px;padding:20px}
 <div class="section-title">Storico</div>
 <section class="card" id="history"></section>
 
-<footer>Salvataggio automatico su questo dispositivo</footer>
+<footer>
+ <div id="syncStatus">Connessione Cloudflare in preparazione…</div>
+ <button class="small" onclick="retrySync()">Riprova sincronizzazione</button>
+</footer>
 </main>
 
 <div class="modal-bg" id="back" onclick="if(event.target===this)closeModal()">
@@ -89,21 +93,255 @@ footer{text-align:center;color:var(--muted);font-size:11px;padding:20px}
 
 <script>
 const KEY="scenari_v3";
+const APP_ID="scenari";
+const API="https://server-app.sai9on.workers.dev/api/data";
+
 const $=id=>document.getElementById(id);
 const uid=()=>Math.random().toString(36).slice(2,10)+Date.now().toString(36);
 const money=n=>new Intl.NumberFormat("it-IT",{style:"currency",currency:"EUR"}).format(Number(n)||0);
 const norm=s=>String(s||"").trim().toLowerCase();
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const formValue=(form,name)=>form.elements.namedItem(name)?.value??"";
 
 function fresh(){return {balance:null,operations:[],funds:[],goals:[],history:[]}}
+
+function normalizeData(value){
+ if(!value||typeof value!=="object")return fresh();
+ return {
+  ...fresh(),
+  ...value,
+  operations:Array.isArray(value.operations)?value.operations:[],
+  funds:Array.isArray(value.funds)?value.funds:[],
+  goals:Array.isArray(value.goals)?value.goals:[],
+  history:Array.isArray(value.history)?value.history:[]
+ };
+}
+
 let data;
-try{data={...fresh(),...JSON.parse(localStorage.getItem(KEY)||"{}")}}
-catch{data=fresh()}
+let localExists=false;
+
+try{
+ const stored=localStorage.getItem(KEY);
+ localExists=stored!==null;
+ data=normalizeData(stored?JSON.parse(stored):fresh());
+}catch{
+ data=fresh();
+ localExists=false;
+}
+
+let syncReady=false;
+let syncBusy=false;
+let syncTimer=null;
+let remoteData=null;
+let localConflictData=null;
+
+function setSyncStatus(message){
+ $("syncStatus").textContent=message;
+}
+
+function hasData(d){
+ return d.balance!==null ||
+  d.operations.length>0 ||
+  d.funds.length>0 ||
+  d.goals.length>0 ||
+  d.history.length>0;
+}
+
+function timestamp(d){
+ return Number(d.syncUpdatedAt)||0;
+}
+
+function saveLocal(){
+ localStorage.setItem(KEY,JSON.stringify(data));
+}
 
 function save(){
- localStorage.setItem(KEY,JSON.stringify(data));
+ data.syncUpdatedAt=Date.now();
+ saveLocal();
  render();
+ if(syncReady)scheduleSync();
 }
+
+function scheduleSync(){
+ clearTimeout(syncTimer);
+ syncTimer=setTimeout(pushCloud,800);
+}
+
+async function pushCloud(){
+ if(!syncReady||syncBusy)return;
+
+ syncBusy=true;
+ setSyncStatus("Sincronizzazione in corso…");
+
+ try{
+  const response=await fetch(API,{
+   method:"POST",
+   headers:{"Content-Type":"application/json"},
+   body:JSON.stringify({
+    app_id:APP_ID,
+    data:data
+   })
+  });
+
+  if(!response.ok)throw new Error("Errore HTTP "+response.status);
+
+  setSyncStatus("✓ Sincronizzato con Cloudflare");
+ }catch(error){
+  console.error("Errore sincronizzazione:",error);
+  setSyncStatus("Sincronizzazione non riuscita. Dati salvati sul dispositivo.");
+ }finally{
+  syncBusy=false;
+ }
+}
+
+function extractRemoteData(result){
+ if(!result||typeof result!=="object")return null;
+
+ let value=result.data;
+
+ if(value===undefined&&result.app_id)value=result;
+ if(value===undefined&&result.result)value=result.result;
+
+ if(typeof value==="string"){
+  try{value=JSON.parse(value)}
+  catch{return null}
+ }
+
+ if(!value||typeof value!=="object")return null;
+
+ return normalizeData(value);
+}
+
+async function getCloudData(){
+ const response=await fetch(API+"?app="+encodeURIComponent(APP_ID),{
+  method:"GET",
+  cache:"no-store"
+ });
+
+ if(!response.ok)throw new Error("Errore HTTP "+response.status);
+
+ const result=await response.json();
+ return extractRemoteData(result);
+}
+
+function showSyncConflict(){
+ modal("Dati già presenti",`
+ <p>Ho trovato dati sia su questo dispositivo sia su Cloudflare.</p>
+ <p class="muted">Non posso stabilire con certezza quale versione sia quella corretta. Per evitare di perdere informazioni, scegli quale vuoi utilizzare.</p>
+ <div class="actions" style="flex-direction:column">
+  <button class="primary" style="width:100%" onclick="resolveSync('local')">Usa i dati di questo dispositivo</button>
+  <button style="width:100%" onclick="resolveSync('cloud')">Usa i dati di Cloudflare</button>
+ </div>
+ `);
+}
+
+function resolveSync(choice){
+ if(choice==="local"){
+  data=localConflictData;
+  data.syncUpdatedAt=Date.now();
+  saveLocal();
+  render();
+  closeModal();
+  syncReady=true;
+  pushCloud();
+ }else{
+  data=remoteData;
+  saveLocal();
+  render();
+  closeModal();
+  syncReady=true;
+  setSyncStatus("✓ Dati Cloudflare caricati");
+ }
+}
+
+async function initCloudSync(){
+ setSyncStatus("Connessione a Cloudflare…");
+
+ try{
+  const cloud=await getCloudData();
+  const local=normalizeData(data);
+
+  const localHas=hasData(local);
+  const cloudHas=hasData(cloud);
+
+  if(localHas&&!cloudHas){
+   data=local;
+   data.syncUpdatedAt=Date.now();
+   saveLocal();
+   syncReady=true;
+   await pushCloud();
+  }
+  else if(!localHas&&cloudHas){
+   data=cloud;
+   saveLocal();
+   syncReady=true;
+   setSyncStatus("✓ Dati recuperati da Cloudflare");
+  }
+  else if(localHas&&cloudHas){
+   const localTime=timestamp(local);
+   const cloudTime=timestamp(cloud);
+
+   if(localTime&&cloudTime&&localTime!==cloudTime){
+    if(localTime>cloudTime){
+     data=local;
+     saveLocal();
+     syncReady=true;
+     await pushCloud();
+    }else{
+     data=cloud;
+     saveLocal();
+     syncReady=true;
+     setSyncStatus("✓ Versione più recente recuperata da Cloudflare");
+    }
+   }else{
+    localConflictData=local;
+    remoteData=cloud;
+    syncReady=false;
+    render();
+    showSyncConflict();
+    return;
+   }
+  }else{
+   data=local;
+   syncReady=true;
+   setSyncStatus("✓ Cloudflare collegato");
+  }
+
+ }catch(error){
+  console.error("Errore inizializzazione Cloudflare:",error);
+  syncReady=true;
+  setSyncStatus("Cloudflare non raggiungibile. Salvataggio locale attivo.");
+ }
+
+ render();
+
+ if(data.balance===null&&!$("back").classList.contains("show")){
+  setInitial();
+ }
+}
+
+async function retrySync(){
+ if(syncBusy)return;
+ try{
+  const cloud=await getCloudData();
+  if(cloud&&hasData(cloud)&&hasData(data)){
+   const lt=timestamp(data),ct=timestamp(cloud);
+   if(ct>lt){
+    localConflictData=normalizeData(data);
+    remoteData=cloud;
+    syncReady=false;
+    showSyncConflict();
+    return;
+   }
+  }
+  syncReady=true;
+  await pushCloud();
+ }catch(error){
+  console.error(error);
+  setSyncStatus("Cloudflare non raggiungibile. Riprova più tardi.");
+ }
+}
+
 function closeModal(){$("back").classList.remove("show")}
 function modal(title,html){
  $("modalTitle").textContent=title;
@@ -120,7 +358,7 @@ function log(type,title,note="",amount){
 function render(){
  $("balance").textContent=data.balance===null?"Da impostare":money(data.balance);
  $("balance").className="balance "+(Number(data.balance)<0?"negative":"positive");
- $("balanceInfo").textContent=data.balance===null?"Imposta il capitale iniziale": "Saldo aggiornato";
+ $("balanceInfo").textContent=data.balance===null?"Imposta il capitale iniziale":"Saldo aggiornato";
  renderOperations();
  renderFunds();
  renderHistory();
@@ -128,7 +366,7 @@ function render(){
 
 function setBalance(){
  modal("Modifica saldo",`
- <form onsubmit="event.preventDefault();changeBalance(this.amount.value)">
+ <form onsubmit="event.preventDefault();changeBalance(formValue(this,'amount'))">
  ${field("Nuovo saldo principale","amount",data.balance??0,"number",'step="0.01" required')}
  <button class="primary">Salva saldo</button>
  </form>`);
@@ -172,10 +410,11 @@ function goalForm(id){
  </form>`);
 }
 function saveGoal(id,f){
- const g={id:id||uid(),name:f.name.value.trim(),threshold:Number(f.threshold.value)};
+ const g={id:id||uid(),name:formValue(f,"name").trim(),threshold:Number(formValue(f,"threshold"))};
  if(!g.name)return;
  if(id){const old=data.goals.find(x=>x.id===id);if(old)Object.assign(old,g)}
  else data.goals.push(g);
+ updateGoals();
  log("Obiettivo",id?"Modifica obiettivo":"Nuovo obiettivo",g.name);
  save();closeModal();openGoals();
 }
@@ -194,7 +433,7 @@ function updateGoals(){
 
 function setInitial(){
  modal("Saldo iniziale",`
- <form onsubmit="event.preventDefault();data.balance=Number(this.amount.value);log('Saldo','Impostazione iniziale','',data.balance);save();closeModal()">
+ <form onsubmit="event.preventDefault();data.balance=Number(formValue(this,'amount'));log('Saldo','Impostazione iniziale','',data.balance);save();closeModal()">
  ${field("Capitale iniziale (€)","amount","0","number",'step="0.01" required')}
  <button class="primary">Conferma</button>
  </form>`);
@@ -246,9 +485,9 @@ function fundForm(id){
  ${id?`<div class="actions"><button class="danger" onclick="deleteFund('${id}')">Elimina fondo</button></div>`:""}`);
 }
 function saveFund(id,f){
- const name=f.name.value.trim();
+ const name=formValue(f,"name").trim();
  if(!name)return;
- const amount=Number(f.amount.value);
+ const amount=Number(formValue(f,"amount"));
  if(id){
   const fund=data.funds.find(x=>x.id===id);
   if(!fund)return;
@@ -275,7 +514,6 @@ function operationForm(id){
   name:"",cost:0,win:0,description:"",allocations:[],outcomes:[]
  };
  if(!data.funds.length&&o.allocations.length){
-  // Mantiene eventuali destinazioni già presenti anche se non ci sono fondi selezionabili.
  }
  allocationCount=0;outcomeCount=0;
  modal(id?"Modifica operazione":"Nuova operazione",`
@@ -283,7 +521,7 @@ function operationForm(id){
  ${field("Nome operazione","name",o.name,"text","required")}
  ${field("Costo per te (€)","cost",o.cost,"number",'min="0" step="0.01" required')}
  <div class="muted">Il costo viene sottratto subito dal saldo principale quando salvi l'operazione.</div>
- ${field("Potenziale vincita (€)","win",o.win||"","number",'min="0" step="0.01"')}
+ ${field("Potenziale vincita (€)","win",o.win||"","number",'min="0" step="0.01" oninput="updateAllocationTotal()"')}
  <div class="muted">La potenziale vincita viene aggiunta al saldo soltanto quando convalidi l'operazione. Puoi lasciarla vuota per un'operazione non economica.</div>
  <label>Descrizione (facoltativa)</label><textarea name="description">${esc(o.description)}</textarea>
  <hr>
@@ -315,8 +553,8 @@ function addAllocation(fundId="",amount=""){
 }
 function removeAllocation(id){$("allocation"+id)?.remove();updateAllocationTotal()}
 function updateAllocationTotal(){
- const total=[...document.querySelectorAll(".fund-amount")].reduce((s,x)=>s+Number(x.value||0),0);
- const win=Number($('modalBody').querySelector('[name="win"]')?.value||0);
+ const total=[...document.querySelectorAll("#allocations .fund-amount")].reduce((s,x)=>s+Number(x.value||0),0);
+ const win=Number($("modalBody").querySelector('[name="win"]')?.value||0);
  $("allocationTotal").textContent=`Totale destinazioni: ${money(total)} · Differenza dalla potenziale vincita: ${money(win-total)}`;
 }
 function addOutcome(value=""){
@@ -334,9 +572,9 @@ function removeOutcome(id){$("outcome"+id)?.remove()}
 function saveOperation(id,form){
  const old=data.operations.find(x=>x.id===id);
  if(old&&old.status!=="in attesa"){alert("Non puoi modificare un'operazione già convalidata.");return}
- const name=form.name.value.trim();
- const cost=Number(form.cost.value||0);
- const win=Number(form.win.value||0);
+ const name=formValue(form,"name").trim();
+ const cost=Number(formValue(form,"cost")||0);
+ const win=Number(formValue(form,"win")||0);
  if(!name||cost<0||win<0)return;
  const allocations=[...document.querySelectorAll("#allocations .allocation")].map(div=>({
   fundId:div.querySelector(".fund-choice").value,
@@ -347,7 +585,7 @@ function saveOperation(id,form){
  }
  const outcomes=[...document.querySelectorAll(".outcome-name")].map(x=>x.value.trim()).filter(Boolean);
  const operation={
-  id:id||uid(),name,cost,win,description:form.description.value.trim(),
+  id:id||uid(),name,cost,win,description:formValue(form,"description").trim(),
   allocations,outcomes,status:"in attesa",createdAt:old?.createdAt||new Date().toISOString(),
   costApplied:true,ledger:null
  };
@@ -440,7 +678,7 @@ function renderHistory(){
 }
 
 render();
-if(data.balance===null)setInitial();
+initCloudSync();
 </script>
 </body>
 </html>
