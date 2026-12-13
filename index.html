@@ -18,6 +18,7 @@ main{max-width:760px;margin:auto;padding:14px 14px 50px}
 button{border:0;border-radius:11px;padding:11px 14px;background:#edf1f8;color:#27364c;font-weight:650;font-size:14px;cursor:pointer}
 button.primary{background:var(--blue);color:white}
 button.danger{background:#fff0f1;color:var(--red)}
+button.success{background:#e8f7ef;color:var(--green)}
 button.small{padding:7px 10px;font-size:12px}
 input,select,textarea{width:100%;padding:12px;border:1px solid var(--line);border-radius:10px;background:#fff;color:var(--text);font:inherit;margin:5px 0 12px}
 textarea{min-height:65px;resize:vertical}
@@ -44,6 +45,12 @@ hr{border:0;border-top:1px solid var(--line);margin:16px 0}
 .allocation .row{gap:7px}
 .allocation select{flex:2;min-width:0;margin:0}
 .allocation input{flex:1;min-width:0;margin:0}
+.outcome-fields{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+.outcome-fields input,.outcome-fields select{min-width:0;margin:0}
+.outcome-fields .outcome-name{grid-column:1/-1}
+.outcome-check{display:flex;align-items:flex-start;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
+.outcome-check input{width:20px;height:20px;margin:1px 0 0;flex-shrink:0}
+.outcome-check.done .outcome-text{text-decoration:line-through;color:var(--muted)}
 footer{text-align:center;color:var(--muted);font-size:11px;padding:20px}
 #syncStatus{margin-bottom:7px}
 </style>
@@ -52,10 +59,6 @@ footer{text-align:center;color:var(--muted);font-size:11px;padding:20px}
 <main>
 
 <section class="card">
- <div class="row">
-  <span class="muted">SALDO PRINCIPALE</span>
-  <span class="muted">Tocca il saldo per gli obiettivi</span>
- </div>
  <div id="balance" class="balance" onclick="openGoals()" style="cursor:pointer">—</div>
  <div id="balanceInfo" class="muted">Saldo disponibile</div>
 </section>
@@ -107,7 +110,7 @@ function fresh(){return {balance:null,operations:[],funds:[],goals:[],history:[]
 
 function normalizeData(value){
  if(!value||typeof value!=="object")return fresh();
- return {
+ const result={
   ...fresh(),
   ...value,
   operations:Array.isArray(value.operations)?value.operations:[],
@@ -115,6 +118,14 @@ function normalizeData(value){
   goals:Array.isArray(value.goals)?value.goals:[],
   history:Array.isArray(value.history)?value.history:[]
  };
+ result.operations=result.operations.map(o=>({
+  ...o,
+  outcomes:Array.isArray(o.outcomes)?o.outcomes.map(x=>
+   typeof x==="string"?{id:uid(),name:x,amount:"",fundId:"",done:false}:{done:false,...x}
+  ):[],
+  allocations:Array.isArray(o.allocations)?o.allocations:[]
+ }));
+ return result;
 }
 
 let data;
@@ -131,6 +142,7 @@ try{
 
 let syncReady=false;
 let syncBusy=false;
+let syncPending=false;
 let syncTimer=null;
 let remoteData=null;
 let localConflictData=null;
@@ -168,58 +180,51 @@ function scheduleSync(){
 }
 
 async function pushCloud(){
- if(!syncReady||syncBusy)return;
-
+ if(!syncReady)return;
+ if(syncBusy){syncPending=true;return}
  syncBusy=true;
+ syncPending=false;
+ const sentTimestamp=timestamp(data);
  setSyncStatus("Sincronizzazione in corso…");
 
  try{
   const response=await fetch(API,{
    method:"POST",
    headers:{"Content-Type":"application/json"},
-   body:JSON.stringify({
-    app_id:APP_ID,
-    data:data
-   })
+   body:JSON.stringify({app_id:APP_ID,data:data})
   });
-
   if(!response.ok)throw new Error("Errore HTTP "+response.status);
-
   setSyncStatus("✓ Sincronizzato con Cloudflare");
  }catch(error){
   console.error("Errore sincronizzazione:",error);
   setSyncStatus("Sincronizzazione non riuscita. Dati salvati sul dispositivo.");
  }finally{
   syncBusy=false;
+  if(syncPending||timestamp(data)!==sentTimestamp){
+   syncPending=false;
+   scheduleSync();
+  }
  }
 }
 
 function extractRemoteData(result){
  if(!result||typeof result!=="object")return null;
-
  let value=result.data;
-
  if(value===undefined&&result.app_id)value=result;
  if(value===undefined&&result.result)value=result.result;
-
  if(typeof value==="string"){
   try{value=JSON.parse(value)}
   catch{return null}
  }
-
  if(!value||typeof value!=="object")return null;
-
  return normalizeData(value);
 }
 
 async function getCloudData(){
  const response=await fetch(API+"?app="+encodeURIComponent(APP_ID),{
-  method:"GET",
-  cache:"no-store"
+  method:"GET",cache:"no-store"
  });
-
  if(!response.ok)throw new Error("Errore HTTP "+response.status);
-
  const result=await response.json();
  return extractRemoteData(result);
 }
@@ -231,8 +236,7 @@ function showSyncConflict(){
  <div class="actions" style="flex-direction:column">
   <button class="primary" style="width:100%" onclick="resolveSync('local')">Usa i dati di questo dispositivo</button>
   <button style="width:100%" onclick="resolveSync('cloud')">Usa i dati di Cloudflare</button>
- </div>
- `);
+ </div>`);
 }
 
 function resolveSync(choice){
@@ -256,11 +260,9 @@ function resolveSync(choice){
 
 async function initCloudSync(){
  setSyncStatus("Connessione a Cloudflare…");
-
  try{
   const cloud=await getCloudData();
   const local=normalizeData(data);
-
   const localHas=hasData(local);
   const cloudHas=hasData(cloud);
 
@@ -270,17 +272,14 @@ async function initCloudSync(){
    saveLocal();
    syncReady=true;
    await pushCloud();
-  }
-  else if(!localHas&&cloudHas){
+  }else if(!localHas&&cloudHas){
    data=cloud;
    saveLocal();
    syncReady=true;
    setSyncStatus("✓ Dati recuperati da Cloudflare");
-  }
-  else if(localHas&&cloudHas){
+  }else if(localHas&&cloudHas){
    const localTime=timestamp(local);
    const cloudTime=timestamp(cloud);
-
    if(localTime&&cloudTime&&localTime!==cloudTime){
     if(localTime>cloudTime){
      data=local;
@@ -306,18 +305,13 @@ async function initCloudSync(){
    syncReady=true;
    setSyncStatus("✓ Cloudflare collegato");
   }
-
  }catch(error){
   console.error("Errore inizializzazione Cloudflare:",error);
   syncReady=true;
   setSyncStatus("Cloudflare non raggiungibile. Salvataggio locale attivo.");
  }
-
  render();
-
- if(data.balance===null&&!$("back").classList.contains("show")){
-  setInitial();
- }
+ if(data.balance===null&&!$("back").classList.contains("show"))setInitial();
 }
 
 async function retrySync(){
@@ -391,12 +385,12 @@ function openGoals(){
 function goalList(){
  if(!data.goals.length)return '<div class="empty">Nessun obiettivo impostato.</div>';
  return data.goals.map(g=>{
- const reached=g.threshold>=0?data.balance>=g.threshold:data.balance<=g.threshold;
- return `<div class="item">
- <div class="row"><b>${esc(g.name)}</b><span class="tag ${reached?"green":"red"}">${reached?"Raggiunto":"Non raggiunto"}</span></div>
- <div class="muted">Soglia: ${money(g.threshold)}</div>
- <div class="actions"><button class="small" onclick="goalForm('${g.id}')">Modifica</button><button class="danger small" onclick="deleteGoal('${g.id}')">Elimina</button></div>
- </div>`;
+  const reached=g.threshold>=0?data.balance>=g.threshold:data.balance<=g.threshold;
+  return `<div class="item">
+   <div class="row"><b>${esc(g.name)}</b><span class="tag ${reached?"green":"red"}">${reached?"Raggiunto":"Non raggiunto"}</span></div>
+   <div class="muted">Soglia: ${money(g.threshold)}</div>
+   <div class="actions"><button class="small" onclick="goalForm('${g.id}')">Modifica</button><button class="danger small" onclick="deleteGoal('${g.id}')">Elimina</button></div>
+  </div>`;
  }).join("");
 }
 function goalForm(id){
@@ -425,9 +419,9 @@ function deleteGoal(id){
 }
 function updateGoals(){
  data.goals.forEach(g=>{
- const reached=g.threshold>=0?data.balance>=g.threshold:data.balance<=g.threshold;
- if(reached&&!g.active){g.active=true;log("Obiettivo raggiunto",g.name)}
- if(!reached&&g.active){g.active=false;log("Obiettivo non più raggiunto",g.name)}
+  const reached=g.threshold>=0?data.balance>=g.threshold:data.balance<=g.threshold;
+  if(reached&&!g.active){g.active=true;log("Obiettivo raggiunto",g.name)}
+  if(!reached&&g.active){g.active=false;log("Obiettivo non più raggiunto",g.name)}
  });
 }
 
@@ -444,7 +438,7 @@ function renderOperations(){
  if(!data.operations.length){el.innerHTML='<div class="empty">Nessuna operazione inserita.</div>';return}
  el.innerHTML=[...data.operations].reverse().map(o=>`
  <div class="item">
-  <div class="row"><b>${esc(o.name)}</b><span class="tag ${o.status==="convalidata"?"green":o.status==="stornata"?"red":""}">${o.status}</span></div>
+  <div class="row"><b>${esc(o.name)}</b><span class="tag ${o.status==="vincente"?"green":o.status==="perdente"||o.status==="stornata"||o.status==="annullata"?"red":""}">${esc(o.status)}</span></div>
   <div class="row" style="margin-top:8px">
    <span class="muted">Costo per te</span><b class="negative">${money(o.cost)}</b>
   </div>
@@ -454,10 +448,11 @@ function renderOperations(){
   ${o.description?`<div class="muted" style="margin-top:6px">${esc(o.description)}</div>`:""}
   <div class="actions">
    ${o.status==="in attesa"?`
-    <button class="primary small" onclick="validateOperation('${o.id}')">Convalida</button>
+    <button class="success small" onclick="finishOperation('${o.id}','vincente')">Vincente</button>
+    <button class="danger small" onclick="finishOperation('${o.id}','perdente')">Perdente</button>
     <button class="small" onclick="editOperation('${o.id}')">Modifica</button>
     <button class="danger small" onclick="cancelOperation('${o.id}')">Annulla</button>`:
-    o.status==="convalidata"?`<button class="danger small" onclick="reverseOperation('${o.id}')">Storna</button>`:""}
+    o.status==="vincente"?`<button class="danger small" onclick="reverseOperation('${o.id}')">Storna</button>`:""}
    <button class="small" onclick="showOperation('${o.id}')">Dettagli</button>
   </div>
  </div>`).join("");
@@ -501,7 +496,10 @@ function saveFund(id,f){
  save();closeModal();
 }
 function deleteFund(id){
- const used=data.operations.some(o=>o.allocations?.some(a=>a.fundId===id));
+ const used=data.operations.some(o=>
+  o.allocations?.some(a=>a.fundId===id)||
+  o.outcomes?.some(x=>x.fundId===id)
+ );
  if(used){alert("Questo fondo è utilizzato in una o più operazioni. Non puoi eliminarlo.");return}
  if(!confirm("Eliminare il fondo?"))return;
  data.funds=data.funds.filter(f=>f.id!==id);
@@ -513,8 +511,6 @@ function operationForm(id){
  const o=data.operations.find(x=>x.id===id)||{
   name:"",cost:0,win:0,description:"",allocations:[],outcomes:[]
  };
- if(!data.funds.length&&o.allocations.length){
- }
  allocationCount=0;outcomeCount=0;
  modal(id?"Modifica operazione":"Nuova operazione",`
  <form id="operationForm" onsubmit="event.preventDefault();saveOperation('${id||""}',this)">
@@ -522,16 +518,16 @@ function operationForm(id){
  ${field("Costo per te (€)","cost",o.cost,"number",'min="0" step="0.01" required')}
  <div class="muted">Il costo viene sottratto subito dal saldo principale quando salvi l'operazione.</div>
  ${field("Potenziale vincita (€)","win",o.win||"","number",'min="0" step="0.01" oninput="updateAllocationTotal()"')}
- <div class="muted">La potenziale vincita viene aggiunta al saldo soltanto quando convalidi l'operazione. Puoi lasciarla vuota per un'operazione non economica.</div>
+ <div class="muted">La potenziale vincita viene aggiunta al saldo soltanto quando l'operazione è vincente. Puoi lasciarla vuota per un'operazione senza vincita economica.</div>
  <label>Descrizione (facoltativa)</label><textarea name="description">${esc(o.description)}</textarea>
  <hr>
  <div class="row"><b>Destinazione della vincita</b><button type="button" class="small" onclick="addAllocation()">＋ Aggiungi fondo</button></div>
- <div class="muted">Seleziona i fondi creati in precedenza e indica quanto destinare a ciascuno. I fondi saranno aggiornati solo alla convalida.</div>
+ <div class="muted">Puoi destinare una parte della vincita ai fondi creati in precedenza. I fondi saranno aggiornati soltanto in caso di vittoria.</div>
  <div id="allocations"></div>
  <div id="allocationTotal" class="muted">Totale destinazioni: 0,00 €</div>
  <hr>
- <div class="row"><b>Obiettivi non economici</b><button type="button" class="small" onclick="addOutcome()">＋ Aggiungi obiettivo</button></div>
- <div class="muted">Attività o risultati che vuoi ottenere con questa operazione. Compariranno tra i risultati solo dopo la convalida.</div>
+ <div class="row"><b>Obiettivi e attività</b><button type="button" class="small" onclick="addOutcome()">＋ Aggiungi voce</button></div>
+ <div class="muted">Ogni voce può avere un importo e un conto. Se lasci entrambi vuoti, sarà una semplice attività. Se inserisci solo l'importo, sarà un obiettivo economico senza modificare i conti.</div>
  <div id="outcomes"></div>
  <button class="primary" style="width:100%;margin-top:15px">Salva operazione</button>
  </form>`);
@@ -557,13 +553,18 @@ function updateAllocationTotal(){
  const win=Number($("modalBody").querySelector('[name="win"]')?.value||0);
  $("allocationTotal").textContent=`Totale destinazioni: ${money(total)} · Differenza dalla potenziale vincita: ${money(win-total)}`;
 }
-function addOutcome(value=""){
+function addOutcome(value={}){
+ if(typeof value==="string")value={name:value};
  const id=++outcomeCount;
  const div=document.createElement("div");
  div.className="allocation";div.id="outcome"+id;
- div.innerHTML=`<div class="row">
- <input class="outcome-name" placeholder="Nome dell'obiettivo" value="${esc(value)}">
- <button type="button" class="danger small" onclick="removeOutcome(${id})">×</button>
+ const options=`<option value="">Nessun conto</option>`+
+  data.funds.map(f=>`<option value="${f.id}" ${f.id===value.fundId?"selected":""}>${esc(f.name)}</option>`).join("");
+ div.innerHTML=`<div class="outcome-fields">
+  <input class="outcome-name" placeholder="Nome dell'obiettivo o attività" value="${esc(value.name||"")}">
+  <input class="outcome-amount" type="number" min="0" step="0.01" placeholder="Importo (facoltativo)" value="${esc(value.amount??"")}">
+  <select class="outcome-fund">${options}</select>
+  <button type="button" class="danger small" style="grid-column:1/-1;justify-self:end" onclick="removeOutcome(${id})">Rimuovi voce</button>
  </div>`;
  $("outcomes").appendChild(div);
 }
@@ -571,22 +572,45 @@ function removeOutcome(id){$("outcome"+id)?.remove()}
 
 function saveOperation(id,form){
  const old=data.operations.find(x=>x.id===id);
- if(old&&old.status!=="in attesa"){alert("Non puoi modificare un'operazione già convalidata.");return}
+ if(old&&old.status!=="in attesa"){alert("Non puoi modificare un'operazione già conclusa.");return}
  const name=formValue(form,"name").trim();
  const cost=Number(formValue(form,"cost")||0);
  const win=Number(formValue(form,"win")||0);
  if(!name||cost<0||win<0)return;
+
  const allocations=[...document.querySelectorAll("#allocations .allocation")].map(div=>({
   fundId:div.querySelector(".fund-choice").value,
   amount:Number(div.querySelector(".fund-amount").value||0)
  })).filter(a=>a.fundId&&a.amount!==0);
+
  for(const a of allocations){
   if(!data.funds.some(f=>f.id===a.fundId)){alert("Uno dei fondi selezionati non esiste più.");return}
  }
- const outcomes=[...document.querySelectorAll(".outcome-name")].map(x=>x.value.trim()).filter(Boolean);
+
+ const outcomes=[];
+ for(const div of document.querySelectorAll("#outcomes .allocation")){
+  const outcomeName=div.querySelector(".outcome-name").value.trim();
+  const rawAmount=div.querySelector(".outcome-amount").value;
+  const fundId=div.querySelector(".outcome-fund").value;
+  if(!outcomeName&&!rawAmount&&!fundId)continue;
+  if(!outcomeName){alert("Inserisci il nome di ogni obiettivo o attività.");return}
+  if(rawAmount!==""&&Number(rawAmount)<0){alert("L'importo di un obiettivo non può essere negativo.");return}
+  if(fundId&&rawAmount===""){alert("Selezionando un conto devi inserire anche l'importo da aggiungere.");return}
+  if(fundId&&!data.funds.some(f=>f.id===fundId)){alert("Uno dei conti selezionati non esiste più.");return}
+  const previous=old?.outcomes?.find(x=>x.name===outcomeName&&x.fundId===fundId&&Number(x.amount||0)===Number(rawAmount||0));
+  outcomes.push({
+   id:previous?.id||uid(),
+   name:outcomeName,
+   amount:rawAmount===""?"":Number(rawAmount),
+   fundId,
+   done:previous?.done||false
+  });
+ }
+
  const operation={
   id:id||uid(),name,cost,win,description:formValue(form,"description").trim(),
-  allocations,outcomes,status:"in attesa",createdAt:old?.createdAt||new Date().toISOString(),
+  allocations,outcomes,status:"in attesa",
+  createdAt:old?.createdAt||new Date().toISOString(),
   costApplied:true,ledger:null
  };
  if(old){
@@ -615,54 +639,103 @@ function cancelOperation(id){
  log("Annullamento operazione",o.name,"Costo restituito",o.cost);
  updateGoals();save();
 }
-function validateOperation(id){
+
+function finishOperation(id,result){
  const o=data.operations.find(x=>x.id===id);
  if(!o||o.status!=="in attesa")return;
+
+ if(result==="perdente"){
+  if(!confirm("Confermare che l'operazione è perdente? Non verrà accreditata alcuna vincita e nessun conto verrà incrementato."))return;
+  o.outcomes.forEach(x=>x.done=false);
+  o.status="perdente";
+  o.ledger=null;
+  o.finishedAt=new Date().toISOString();
+  log("Operazione perdente",o.name,"Nessuna vincita accreditata");
+  save();
+  return;
+ }
+
  const total=o.allocations.reduce((s,a)=>s+a.amount,0);
  if(o.win>0&&o.allocations.length&&Math.abs(total-o.win)>0.009){
-  if(!confirm(`Le destinazioni sommano ${money(total)}, mentre la potenziale vincita è ${money(o.win)}. Vuoi convalidare comunque?`))return;
- }else if(!confirm("Convalidare l'operazione? La potenziale vincita e i fondi selezionati verranno aggiornati."))return;
+  if(!confirm(`Le destinazioni sommano ${money(total)}, mentre la potenziale vincita è ${money(o.win)}. Vuoi confermare comunque la vittoria?`))return;
+ }else if(!confirm("Confermare l'operazione come vincente? La vincita e gli importi assegnati ai conti verranno accreditati."))return;
+
  data.balance+=o.win;
  const fundMoves=[];
  o.allocations.forEach(a=>{
   const f=data.funds.find(x=>x.id===a.fundId);
-  if(f){f.amount+=a.amount;fundMoves.push({fundId:f.id,amount:a.amount})}
+  if(f){f.amount+=a.amount;fundMoves.push({fundId:f.id,amount:a.amount,source:"allocation"})}
+ });
+ o.outcomes.forEach(x=>{
+  if(x.fundId&&Number(x.amount)>0){
+   const f=data.funds.find(y=>y.id===x.fundId);
+   if(f){
+    f.amount+=Number(x.amount);
+    fundMoves.push({fundId:f.id,amount:Number(x.amount),source:"outcome",outcomeId:x.id});
+   }
+  }
  });
  o.ledger={balance:o.win,funds:fundMoves};
- o.status="convalidata";
- o.validatedAt=new Date().toISOString();
- log("Convalida operazione",o.name,"Vincita aggiunta al saldo",o.win);
+ o.status="vincente";
+ o.finishedAt=new Date().toISOString();
+ log("Operazione vincente",o.name,"Vincita aggiunta al saldo",o.win);
  updateGoals();save();
 }
+
 function reverseOperation(id){
  const o=data.operations.find(x=>x.id===id);
- if(!o||o.status!=="convalidata"||!o.ledger)return;
- if(!confirm("Stornare l'operazione? La vincita verrà tolta dal saldo e i fondi saranno ripristinati."))return;
+ if(!o||o.status!=="vincente"||!o.ledger)return;
+ if(!confirm("Stornare l'operazione? La vincita verrà tolta dal saldo e gli incrementi dei conti saranno annullati."))return;
  data.balance-=o.ledger.balance;
  o.ledger.funds.forEach(m=>{
   const f=data.funds.find(x=>x.id===m.fundId);
   if(f)f.amount-=m.amount;
  });
  o.status="stornata";
- log("Storno operazione",o.name,"Vincita e fondi annullati",-o.ledger.balance);
+ log("Storno operazione",o.name,"Vincita e incrementi dei conti annullati",-o.ledger.balance);
  updateGoals();save();
 }
+
+function toggleOutcome(operationId,outcomeId,checked){
+ const o=data.operations.find(x=>x.id===operationId);
+ if(!o||o.status==="perdente"||o.status==="annullata"||o.status==="stornata")return;
+ const outcome=o.outcomes.find(x=>x.id===outcomeId);
+ if(!outcome)return;
+ outcome.done=checked;
+ log("Attività",checked?"Attività completata":"Attività riaperta",`${o.name}: ${outcome.name}`);
+ save();
+ showOperation(operationId);
+}
+
 function showOperation(id){
  const o=data.operations.find(x=>x.id===id);
+ if(!o)return;
+ const outcomes=o.outcomes||[];
  modal("Dettagli operazione",`
  <b>${esc(o.name)}</b>
- <p class="muted">${esc(o.description||"")}</p>
+ ${o.description?`<p class="muted">${esc(o.description)}</p>`:""}
  <div class="row"><span>Costo per te</span><b class="negative">${money(o.cost)}</b></div>
  <div class="row"><span>Potenziale vincita</span><b class="positive">${money(o.win)}</b></div>
- <div class="row"><span>Stato</span><span class="tag">${o.status}</span></div>
+ <div class="row"><span>Stato</span><span class="tag ${o.status==="vincente"?"green":o.status==="perdente"||o.status==="stornata"?"red":""}">${esc(o.status)}</span></div>
  <hr><b>Destinazioni economiche</b>
  ${(o.allocations||[]).map(a=>{
- const f=data.funds.find(x=>x.id===a.fundId);
- return `<div class="item row"><span>${esc(f?.name||"Fondo eliminato")}</span><b>${money(a.amount)}</b></div>`;
+  const f=data.funds.find(x=>x.id===a.fundId);
+  return `<div class="item row"><span>${esc(f?.name||"Fondo eliminato")}</span><b>${money(a.amount)}</b></div>`;
  }).join("")||'<div class="empty">Nessuna destinazione economica.</div>'}
- <hr><b>Obiettivi non economici</b>
- ${(o.outcomes||[]).map(x=>`<div class="item">${esc(x)}</div>`).join("")||'<div class="empty">Nessun obiettivo non economico.</div>'}
- ${o.status==="convalidata"?'<div class="tag green">Obiettivi e destinazioni convalidati</div>':""}
+ <hr><b>Obiettivi e attività</b>
+ ${outcomes.length?outcomes.map(x=>{
+  const f=data.funds.find(y=>y.id===x.fundId);
+  const isLocked=["perdente","annullata","stornata"].includes(o.status);
+  return `<label class="outcome-check ${x.done?"done":""}">
+   <input type="checkbox" ${x.done?"checked":""} ${isLocked?"disabled":""} onchange="toggleOutcome('${o.id}','${x.id}',this.checked)">
+   <span class="outcome-text">
+    ${esc(x.name)}
+    ${x.amount!==""&&x.amount!==undefined?`<span class="muted"> · ${money(x.amount)}${f?" → "+esc(f.name):" · Nessun conto"}</span>`:""}
+   </span>
+  </label>`;
+ }).join(""):'<div class="empty">Nessun obiettivo o attività inserito.</div>'}
+ ${o.status==="perdente"?'<div class="tag red">Operazione perdente: nessun obiettivo risulta completato.</div>':""}
+ ${o.status==="vincente"?'<div class="muted" style="margin-top:10px">Puoi spuntare le attività man mano che le completi.</div>':""}
  `);
 }
 
